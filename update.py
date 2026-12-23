@@ -1,7 +1,7 @@
 import json, time, yfinance as yf
 
-etf = yf.Ticker("ACWI").history(period="6mo", interval="1h", prepost=True, auto_adjust=False).dropna()
-es = yf.Ticker("ES=F").history(period="6mo", interval="1h").dropna()  # trades almost 24 hours
+etf = yf.Ticker("ACWI").history(period="2y", interval="1h", prepost=True, auto_adjust=False).dropna()
+es = yf.Ticker("ES=F").history(period="2y", interval="1h").dropna()  # trades almost 24 hours
 daily = yf.Ticker("ACWI").history(period="1mo", auto_adjust=False)["Close"]
 
 ratio = 7.16  # fallback: index level / ETF price
