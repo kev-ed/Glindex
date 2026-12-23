@@ -1,0 +1,122 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Global Zones</title>
+<style>
+body{margin:0 auto;max-width:980px;padding:16px;font:16px/1.5 system-ui,sans-serif;background:#10233f;color:#eef2f7}
+h1{margin:0}#price{font-size:2.4rem;font-weight:700}#state{font-size:1.2rem;padding:10px 14px;border-left:6px solid #aab;background:#1a3358}
+canvas{width:100%;height:420px;background:#0b1a30}#warn{color:#ffc857}li{margin:4px 0}
+</style>
+<h1>Global Zones</h1><div>MSCI ACWI, estimated from the ACWI ETF</div>
+<div id="price">Loading</div><p id="state"></p><p id="warn"></p>
+<canvas id="c" aria-label="Price with supply, fair value and demand zones"></canvas>
+<p id="levels"></p><h2>Recent zone changes</h2><ul id="log"></ul>
+<script>
+const $=id=>document.getElementById(id), f=n=>n.toFixed(2);
+// Rules you can tune
+const BASE_BODY=0.5, IMPULSE=1.5, VALUE_SHARE=0.6;
+
+function zonesAt(b){
+  const atr=[];let a=b[0].h-b[0].l;
+  b.forEach((x,i)=>{const p=i?b[i-1].c:x.o;a=(a*13+Math.max(x.h-x.l,Math.abs(x.h-p),Math.abs(x.l-p)))/14;atr[i]=a});
+  const out=[];
+  for(let i=14;i<b.length-1;i++){
+    const x=b[i];
+    if(Math.abs(x.c-x.o)>BASE_BODY*(x.h-x.l))continue;
+    for(let j=i+1;j<=i+3&&j<b.length;j++){
+      const up=b[j].c-x.h>IMPULSE*atr[i], dn=x.l-b[j].c>IMPULSE*atr[i];
+      if(!up&&!dn)continue;
+      const leg=b.slice(i,j+1);
+      const z=up?{type:'d',prox:Math.max(x.o,x.c),dist:Math.min(...leg.map(k=>k.l))}
+                :{type:'s',prox:Math.min(x.o,x.c),dist:Math.max(...leg.map(k=>k.h))};
+      z.tests=0;let inside=false,ok=true;
+      for(const k of b.slice(j+1)){
+        if(up?k.l<z.dist:k.h>z.dist){ok=false;break}
+        const t=up?k.l<=z.prox:k.h>=z.prox;
+        if(t&&!inside)z.tests++; inside=t;
+      }
+      if(ok)out.push(z);
+      break;
+    }
+  }
+  const price=b[b.length-1].c;
+  const d=out.filter(z=>z.type=='d'&&price>=z.dist).sort((p,q)=>q.prox-p.prox)[0];
+  const s=out.filter(z=>z.type=='s'&&price<=z.dist).sort((p,q)=>p.prox-q.prox)[0];
+  return{d,s,price};
+}
+
+function fair(b,d,s){
+  if(!d||!s||s.prox<=d.prox)return null;
+  const lo=d.prox,hi=s.prox,N=30,w=(hi-lo)/N,v=Array(N).fill(0);
+  b.forEach(k=>{const p=(k.h+k.l+k.c)/3;if(p>=lo&&p<hi)v[Math.floor((p-lo)/w)]+=k.v});
+  const total=v.reduce((x,y)=>x+y,0);
+  if(!total)return{lo:lo+(hi-lo)*.2,hi:hi-(hi-lo)*.2,est:true};
+  let i=v.indexOf(Math.max(...v)),j=i,sum=v[i];
+  while(sum<VALUE_SHARE*total){
+    if((v[j+1]??-1)>=(v[i-1]??-1)){sum+=v[++j]}else{sum+=v[--i]}
+  }
+  return{lo:lo+i*w,hi:lo+(j+1)*w};
+}
+
+const name=z=>z?f(Math.min(z.prox,z.dist))+' to '+f(Math.max(z.prox,z.dist)):'none';
+
+function history(b){
+  const log=[];let last;
+  for(let n=Math.max(40,b.length-150);n<=b.length;n++){
+    const z=zonesAt(b.slice(0,n)),k=b[n-1];
+    if(last)for(const[t,label]of[['d','Demand'],['s','Supply']]){
+      const o=last[t],c=z[t];
+      if(name(o)==name(c))continue;
+      const broke=o&&(t=='d'?k.l<o.dist:k.h>o.dist);
+      const dir=o&&c?(c.prox>o.prox?'shifted higher':'shifted lower'):c?'appeared':'disappeared';
+      log.unshift(`${new Date(k.t*1000).toLocaleString()}: ${label} ${dir}, ${name(o)} → ${name(c)}. ${broke?'Old zone broke.':'A nearer zone formed or took over.'}`);
+    }
+    last=z;
+  }
+  return log.slice(0,10);
+}
+
+function draw(b,z,fv){
+  const c=$('c'),W=c.width=c.clientWidth,H=c.height=420,g=c.getContext('2d'),view=b.slice(-120);
+  const all=view.flatMap(k=>[k.h,k.l]).concat(z.d?[z.d.dist]:[],z.s?[z.s.dist]:[]);
+  const lo=Math.min(...all)*.997,hi=Math.max(...all)*1.003,y=p=>H-(p-lo)/(hi-lo)*H;
+  const band=(a,b2,col)=>{g.fillStyle=col;g.fillRect(0,y(b2),W,y(a)-y(b2))};
+  if(fv)band(fv.lo,fv.hi,'#ffffff1c');
+  if(z.d)band(z.d.dist,z.d.prox,'#2fbf7188');
+  if(z.s)band(z.s.prox,z.s.dist,'#e5484d88');
+  const w=W/view.length;g.fillStyle=g.strokeStyle='#fff';
+  view.forEach((k,i)=>{const x=(i+.5)*w;g.beginPath();g.moveTo(x,y(k.h));g.lineTo(x,y(k.l));g.stroke();
+    g.fillRect(x-w*.3,y(Math.max(k.o,k.c)),w*.6,Math.max(1,Math.abs(y(k.o)-y(k.c))))});
+}
+
+let data;
+function render(){
+  const b=data.bars,z=zonesAt(b),fv=fair(b,z.d,z.s),p=z.price,{d,s}=z;
+  $('price').textContent=f(p);
+  let t;
+  if(d&&s&&s.prox<=d.prox)t='Zones overlap. Stand aside until one breaks.';
+  else if(d&&p<=d.prox)t='In demand. Buyers have the location while the far edge holds.';
+  else if(s&&p>=s.prox)t='In supply. Sellers have the location while the far edge holds.';
+  else if(!s)t='No supply zone above. Price is in open space, so there is no upside target.';
+  else if(!d)t='No demand zone below. There is no support level to lean on.';
+  else if(fv&&p>=fv.lo&&p<=fv.hi)t='In fair value (novice space). Low probability, so wait.';
+  else t='Between a zone and fair value. Wait for price to reach a zone.';
+  $('state').textContent=t;
+  const away=x=>(Math.abs(x.prox-p)/p*100).toFixed(1)+'% away';
+  const row=(n,x)=>x?`${n}: ${name(x)} (${away(x)}, tested ${x.tests} times)`:`${n}: none`;
+  $('levels').textContent=[row('Supply',s),fv?`Fair value: ${f(fv.lo)} to ${f(fv.hi)}${fv.est?' (no volume, estimated)':''}`:'Fair value: not shown',row('Demand',d)].join(' | ');
+  const age=h=>(Date.now()/1000-h)/3600, w=[];
+  if(age(data.updated)>3)w.push('The updater is late. These numbers may be old.');
+  if(age(b[b.length-1].t)>3)w.push('No new candle: market closed or feed paused. Zones are frozen.');
+  w.push('Last candle: '+new Date(b[b.length-1].t*1000).toLocaleString()+'. Not financial advice.');
+  $('warn').textContent=w.join(' ');
+  draw(b,z,fv);
+  $('log').replaceChildren(...history(b).map(x=>Object.assign(document.createElement('li'),{textContent:x})));
+}
+async function load(){
+  try{
+    const r=await fetch('data.json?'+Date.now());if(!r.ok)throw 0;
+    const j=await r.json();if(j.bars.length<50)throw 0;
+    data=j;render();
+  }catch(e){$('warn').textContent='Could not load new data. '+(data?'Showing the last good copy.':'Check that the update workflow has run.')}
+}
+load();setInterval(load,300000);addEventListener('resize',()=>data&&render());
+</script>
