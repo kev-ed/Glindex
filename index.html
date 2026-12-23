@@ -1,28 +1,45 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Global Zones</title>
-<style>
-body{margin:0 auto;max-width:980px;padding:16px;font:16px/1.5 system-ui,sans-serif;background:#10233f;color:#eef2f7}
-h1{margin:0}#price{font-size:2.4rem;font-weight:700}#state{font-size:1.2rem;padding:10px 14px;border-left:6px solid #aab;background:#1a3358}
-canvas{width:100%;height:420px;background:#0b1a30}#warn{color:#ffc857}li{margin:4px 0}
-</style>
-<h1>Global Zones</h1><div>MSCI ACWI, estimated from the ACWI ETF, with S&amp;P 500 futures filling the closed hours</div>
-<div id="price">Loading</div><p id="state"></p><p id="warn"></p>
-<canvas id="c" aria-label="Price with supply, fair value and demand zones"></canvas>
-<p id="levels"></p><h2>Recent zone changes</h2><ul id="log"></ul>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Global Equity Index</title><style>
+:root{color-scheme:dark;--line:#263850;--muted:#91a4bc;--cyan:#19b8e6}
+*{box-sizing:border-box}body{margin:0;background:#0b1220;font:14px Inter,system-ui,sans-serif;color:#e8f0fa}
+main{max-width:1450px;margin:auto;padding:22px}h1{margin:0;font-size:24px}h1 span{color:var(--cyan)}h2{font-size:15px;margin:0 0 10px}.sub,small{color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:18px 0 14px}.card{background:linear-gradient(160deg,#17263a,#111d2e);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}
+.m{font-size:25px;font-weight:700;margin:6px 0}.layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,.85fr);gap:14px}
+canvas{width:100%;height:400px;display:block}button{background:#1b2c42;color:#b8c8db;border:1px solid #30445e;border-radius:7px;padding:7px 12px;margin:0 6px 8px 0;cursor:pointer}button.on{background:#123d55;color:#7fe0ff;border-color:#1b8db5}
+.zone{padding:13px;border-radius:9px;margin-top:10px;border:1px solid}.zone .m{font-size:20px}.s{background:#aeb8c51c;border-color:#9aa8bb55}.f{background:#d7b7471b;border-color:#d7b74766}.d{background:#08a9d21b;border-color:#08a9d266}
+#warn{color:#f4c96b}li{margin:5px 0}@media(max-width:900px){.grid{grid-template-columns:1fr 1fr}.layout{grid-template-columns:1fr}}@media(max-width:520px){.grid{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>GLOBAL <span>EQUITY INDEX</span></h1><div class="sub">MSCI ACWI estimate from the ACWI ETF, with S&amp;P 500 futures filling closed hours · hourly data</div><p id="warn"></p>
+<section class="grid">
+<div class="card"><small>INDEX (ESTIMATE)</small><div class="m" id="price">Loading</div><small id="change"></small></div>
+<div class="card"><small>MARKET LOCATION</small><div class="m" id="loc">–</div><small id="state"></small></div>
+<div class="card"><small>NEAREST ZONE</small><div class="m" id="near">–</div><small id="nearsub"></small></div>
+<div class="card"><small>LAST CANDLE</small><div class="m" id="last">–</div><small id="upd"></small></div></section>
+<div class="layout"><section class="card"><h2>Price and market zones</h2><div id="tabs"><button class="on" data-h="1">1H</button><button data-h="4">4H</button><button data-h="24">1D</button></div><canvas id="c" aria-label="Candle chart with supply, fair value and demand zones"></canvas></section>
+<aside class="card"><h2>Global zone map</h2>
+<div class="zone s"><b>SUPPLY</b><div class="m" id="sr"></div><small id="ss"></small></div>
+<div class="zone f"><b>FAIR VALUE</b><div class="m" id="fr"></div><small id="fs"></small></div>
+<div class="zone d"><b>DEMAND</b><div class="m" id="dr"></div><small id="ds"></small></div></aside></div>
+<section class="card" style="margin-top:14px"><h2>Recent zone changes</h2><ul id="log"></ul></section>
+<p class="sub">Independent estimate, not PNDX. Not financial advice.</p></main>
 <script>
+
 const $=id=>document.getElementById(id), f=n=>n.toFixed(2);
 // Rules you can tune
 const BASE_BODY=0.5, IMPULSE=1.5, VALUE_SHARE=0.6, MIN_WIDTH=0.006, HOURS=4;
 
-function group(b){
+// 7-hour candles restart each day at 23:00 UTC (the last one is 3 hours)
+const keyOf=(t,H)=>H==7?Math.floor((t+3600)/86400)*4+Math.floor((t+3600)%86400/25200):Math.floor(t/(H*3600));
+
+function group(b,H=HOURS){
   const out=[];
-  for(const x of b){const key=Math.floor(x.t/(HOURS*3600)),g=out[out.length-1];
+  for(const x of b){const key=keyOf(x.t,H),g=out[out.length-1];
     if(g&&g.key==key){g.h=Math.max(g.h,x.h);g.l=Math.min(g.l,x.l);g.c=x.c}else out.push({...x,key})}
   return out;
 }
 
-function zonesAt(hourly){
-  const done=Math.floor((hourly[hourly.length-1].t+3600)/(HOURS*3600)),b=group(hourly);
+function find(hourly,H){
+  const done=keyOf(hourly[hourly.length-1].t+3600,H),b=group(hourly,H);
   const atr=[];let a=b[0].h-b[0].l;
   b.forEach((x,i)=>{const p=i?b[i-1].c:x.o;a=(a*13+Math.max(x.h-x.l,Math.abs(x.h-p),Math.abs(x.l-p)))/14;atr[i]=a});
   const out=[];
@@ -42,7 +59,7 @@ function zonesAt(hourly){
         const t=up?k.l<=z.prox:k.h>=z.prox;
         if(t&&!inside)z.tests++; inside=t;
       }
-      if(ok)out.push(z);
+      if(ok)out.push({...z,tf:H});
       break;
     }
   }
@@ -50,6 +67,16 @@ function zonesAt(hourly){
   const d=out.filter(z=>z.type=='d'&&price>=z.dist).sort((p,q)=>q.prox-p.prox)[0];
   const s=out.filter(z=>z.type=='s'&&price<=z.dist).sort((p,q)=>p.prox-q.prox)[0];
   return{d,s,price};
+}
+
+// 4-hour zones first; a missing side is filled from 7-hour, then daily
+function zonesAt(b){
+  const z=find(b,HOURS);
+  for(const H of[7,24]){
+    if(z.d&&z.s)break;
+    const n=find(b,H);z.d=z.d||n.d;z.s=z.s||n.s;
+  }
+  return z;
 }
 
 // Middle share of the gap between the two near edges
@@ -77,43 +104,52 @@ function history(b){
   return log.slice(0,10);
 }
 
-function draw(b,z,fv){
-  const c=$('c'),W=c.width=c.clientWidth,H=c.height=420,g=c.getContext('2d'),view=b.slice(-120);
-  const all=view.flatMap(k=>[k.h,k.l]).concat(z.d?[z.d.dist]:[],z.s?[z.s.dist]:[]);
-  const lo=Math.min(...all)*.997,hi=Math.max(...all)*1.003,y=p=>H-(p-lo)/(hi-lo)*H;
-  const band=(a,b2,col)=>{g.fillStyle=col;g.fillRect(0,y(b2),W,y(a)-y(b2))};
-  if(fv)band(fv.lo,fv.hi,'#ffffff1c');
-  if(z.d)band(z.d.dist,z.d.prox,'#2fbf7188');
-  if(z.s)band(z.s.prox,z.s.dist,'#e5484d88');
-  const w=W/view.length;g.fillStyle=g.strokeStyle='#fff';
-  view.forEach((k,i)=>{const x=(i+.5)*w;g.beginPath();g.moveTo(x,y(k.h));g.lineTo(x,y(k.l));g.stroke();
-    g.fillRect(x-w*.3,y(Math.max(k.o,k.c)),w*.6,Math.max(1,Math.abs(y(k.o)-y(k.c))))});
+let view=1,data;
+function draw(z,fv){
+  const c=$('c'),W=c.width=c.clientWidth,H=c.height=400,g=c.getContext('2d'),R=62,B=24;
+  const v=(view>1?group(data.bars,view):data.bars).slice(-(W<600?60:120));
+  const all=v.flatMap(k=>[k.h,k.l]).concat(z.d?[z.d.dist,z.d.prox]:[],z.s?[z.s.dist,z.s.prox]:[]);
+  const lo=Math.min(...all)-4,hi=Math.max(...all)+4,y=p=>(hi-p)/(hi-lo)*(H-B),w=(W-R)/v.length;
+  const band=(a,b,col)=>{g.fillStyle=col;g.fillRect(0,y(Math.max(a,b)),W-R,Math.abs(y(a)-y(b)))};
+  if(fv)band(fv.lo,fv.hi,'#d7b74722');
+  if(z.s)band(z.s.prox,z.s.dist,'#aeb8c544');
+  if(z.d)band(z.d.prox,z.d.dist,'#08a9d255');
+  g.font='11px system-ui';
+  const step=Math.max(10,Math.ceil((hi-lo)/80)*10);
+  for(let p=Math.ceil(lo/step)*step;p<hi;p+=step){g.fillStyle='#29394d';g.fillRect(0,y(p),W-R,1);g.fillStyle='#91a4bc';g.fillText(p,W-R+6,y(p)+4)}
+  g.fillStyle=g.strokeStyle='#e8f0fa';
+  v.forEach((k,i)=>{const x=(i+.5)*w;g.beginPath();g.moveTo(x,y(k.h));g.lineTo(x,y(k.l));g.stroke();g.fillRect(x-w*.3,y(Math.max(k.o,k.c)),w*.6,Math.max(1,Math.abs(y(k.o)-y(k.c))))});
+  g.fillStyle='#91a4bc';
+  for(let i=0;i<v.length;i+=Math.ceil(v.length/(W<600?3:6)))g.fillText(new Date(v[i].t*1000).toLocaleDateString('en',{month:'short',day:'numeric'}),i*w,H-6);
+  const p=z.price;g.fillStyle='#19b8e6';g.fillRect(0,y(p),W-R,1);g.fillRect(W-R,y(p)-9,R,18);g.fillStyle='#06121f';g.fillText(f(p),W-R+6,y(p)+4);
 }
-
-let data;
 function render(){
-  const b=data.bars,z=zonesAt(b),fv=fair(z.d,z.s),p=z.price,{d,s}=z;
-  $('price').textContent=f(p);
-  let t;
-  if(d&&s&&s.prox<=d.prox)t='Zones overlap. Stand aside until one breaks.';
-  else if(d&&p<=d.prox)t='In demand. Buyers have the location while the far edge holds.';
-  else if(s&&p>=s.prox)t='In supply. Sellers have the location while the far edge holds.';
-  else if(!s)t='No supply zone above. Price is in open space, so there is no upside target.';
-  else if(!d)t='No demand zone below. There is no support level to lean on.';
-  else if(fv&&p>=fv.lo&&p<=fv.hi)t='In fair value (novice space). Low probability, so wait.';
-  else t='Between a zone and fair value. Wait for price to reach a zone.';
-  $('state').textContent=t;
-  const away=x=>(Math.abs(x.prox-p)/p*100).toFixed(1)+'% away';
-  const row=(n,x)=>x?`${n}: ${name(x)} (${away(x)}, tested ${x.tests} times)`:`${n}: none`;
-  $('levels').textContent=[row('Supply',s),fv?`Fair value: ${f(fv.lo)} to ${f(fv.hi)}`:'Fair value: not shown',row('Demand',d)].join(' | ');
-  const age=h=>(Date.now()/1000-h)/3600, w=[];
-  if(age(data.updated)>3)w.push('The updater is late. These numbers may be old.');
-  if(age(b[b.length-1].t)>3)w.push('No new candle: market closed or feed paused. Zones are frozen.');
-  w.push('Last candle: '+new Date(b[b.length-1].t*1000).toLocaleString()+'. Not financial advice.');
-  $('warn').textContent=w.join(' ');
-  draw(b,z,fv);
+  const b=data.bars,z=zonesAt(b),fv=fair(z.d,z.s),{d,s,price:p}=z,last=b[b.length-1];
+  const prev=[...b].reverse().find(k=>k.t<=last.t-86400)||b[0],ch=p-prev.c;
+  $('price').textContent=f(p);$('change').textContent=`${ch>=0?'+':''}${f(ch)} (${(ch/prev.c*100).toFixed(2)}%) in 24 hours`;$('change').style.color=ch>=0?'#32c58b':'#f16e79';
+  let loc='BETWEEN ZONES',t='Wait for price to reach a zone.';
+  if(d&&s&&s.prox<=d.prox){loc='OVERLAP';t='Stand aside until one zone breaks.'}
+  else if(d&&p<=d.prox){loc='IN DEMAND';t='Valid while the far edge holds.'}
+  else if(s&&p>=s.prox){loc='IN SUPPLY';t='Valid while the far edge holds.'}
+  else if(fv&&p>=fv.lo&&p<=fv.hi){loc='FAIR VALUE';t='Novice space: low probability, so wait.'}
+  else if(!s||!d){loc='ONE-SIDED';t='A zone is missing on one side.'}
+  $('loc').textContent=loc;$('state').textContent=t;
+  const dist=x=>(x.prox-p)/p*100,range=x=>x?f(Math.min(x.prox,x.dist))+' – '+f(Math.max(x.prox,x.dist)):'None found';
+  const info=x=>x?`${Math.abs(dist(x)).toFixed(1)}% from price · tested ${x.tests} times · ${x.tf==24?'daily':x.tf+'-hour'} chart`:'';
+  for(const[id,x]of[['s',s],['d',d]]){$(id+'r').textContent=range(x);$(id+'s').textContent=info(x)}
+  $('fr').textContent=fv?f(fv.lo)+' – '+f(fv.hi):'Not shown';$('fs').textContent=fv?'Middle 60% between the near edges':'Needs both zones, not overlapping';
+  const n=[['Supply',s],['Demand',d]].filter(a=>a[1]).sort((a,c)=>Math.abs(dist(a[1]))-Math.abs(dist(c[1])))[0];
+  $('near').textContent=n?n[0]:'None';$('nearsub').textContent=n?Math.abs(dist(n[1])).toFixed(1)+'% away':'';
+  const when=new Date(last.t*1000);
+  $('last').textContent=when.toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit'});$('upd').textContent=when.toLocaleDateString('en',{month:'short',day:'numeric'})+' · checks every 5 minutes';
+  const age=x=>(Date.now()/1000-x)/3600,warn=[];
+  if(age(data.updated)>3)warn.push('The updater is late; numbers may be old.');
+  if(age(last.t)>3)warn.push('No new candle: market closed or feed paused.');
+  $('warn').textContent=warn.join(' ');
+  draw(z,fv);
   $('log').replaceChildren(...history(b).map(x=>Object.assign(document.createElement('li'),{textContent:x})));
 }
+$('tabs').onclick=e=>{if(!e.target.dataset.h)return;view=+e.target.dataset.h;for(const x of $('tabs').children)x.classList.toggle('on',x==e.target);if(data)render()};
 async function load(){
   try{
     const r=await fetch('data.json?'+Date.now());if(!r.ok)throw 0;
@@ -122,4 +158,4 @@ async function load(){
   }catch(e){$('warn').textContent='Could not load new data. '+(data?'Showing the last good copy.':'Check that the update workflow has run.')}
 }
 load();setInterval(load,300000);addEventListener('resize',()=>data&&render());
-</script>
+</script></body></html>
