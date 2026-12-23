@@ -5,28 +5,37 @@ body{margin:0 auto;max-width:980px;padding:16px;font:16px/1.5 system-ui,sans-ser
 h1{margin:0}#price{font-size:2.4rem;font-weight:700}#state{font-size:1.2rem;padding:10px 14px;border-left:6px solid #aab;background:#1a3358}
 canvas{width:100%;height:420px;background:#0b1a30}#warn{color:#ffc857}li{margin:4px 0}
 </style>
-<h1>Global Zones</h1><div>MSCI ACWI, estimated from the ACWI ETF</div>
+<h1>Global Zones</h1><div>MSCI ACWI, estimated from the ACWI ETF, with S&amp;P 500 futures filling the closed hours</div>
 <div id="price">Loading</div><p id="state"></p><p id="warn"></p>
 <canvas id="c" aria-label="Price with supply, fair value and demand zones"></canvas>
 <p id="levels"></p><h2>Recent zone changes</h2><ul id="log"></ul>
 <script>
 const $=id=>document.getElementById(id), f=n=>n.toFixed(2);
 // Rules you can tune
-const BASE_BODY=0.5, IMPULSE=1.5, VALUE_SHARE=0.6;
+const BASE_BODY=0.5, IMPULSE=1.5, VALUE_SHARE=0.6, MIN_WIDTH=0.006, HOURS=4;
 
-function zonesAt(b){
+function group(b){
+  const out=[];
+  for(const x of b){const key=Math.floor(x.t/(HOURS*3600)),g=out[out.length-1];
+    if(g&&g.key==key){g.h=Math.max(g.h,x.h);g.l=Math.min(g.l,x.l);g.c=x.c}else out.push({...x,key})}
+  return out;
+}
+
+function zonesAt(hourly){
+  const done=Math.floor((hourly[hourly.length-1].t+3600)/(HOURS*3600)),b=group(hourly);
   const atr=[];let a=b[0].h-b[0].l;
   b.forEach((x,i)=>{const p=i?b[i-1].c:x.o;a=(a*13+Math.max(x.h-x.l,Math.abs(x.h-p),Math.abs(x.l-p)))/14;atr[i]=a});
   const out=[];
   for(let i=14;i<b.length-1;i++){
     const x=b[i];
     if(Math.abs(x.c-x.o)>BASE_BODY*(x.h-x.l))continue;
-    for(let j=i+1;j<=i+3&&j<b.length;j++){
+    for(let j=i+1;j<=i+3&&j<b.length&&b[j].key<done;j++){
       const up=b[j].c-x.h>IMPULSE*atr[i], dn=x.l-b[j].c>IMPULSE*atr[i];
       if(!up&&!dn)continue;
       const leg=b.slice(i,j+1);
       const z=up?{type:'d',prox:Math.max(x.o,x.c),dist:Math.min(...leg.map(k=>k.l))}
                 :{type:'s',prox:Math.min(x.o,x.c),dist:Math.max(...leg.map(k=>k.h))};
+      if(Math.abs(z.prox-z.dist)<MIN_WIDTH*z.prox)break;
       z.tests=0;let inside=false,ok=true;
       for(const k of b.slice(j+1)){
         if(up?k.l<z.dist:k.h>z.dist){ok=false;break}
@@ -43,24 +52,18 @@ function zonesAt(b){
   return{d,s,price};
 }
 
-function fair(b,d,s){
+// Middle share of the gap between the two near edges
+function fair(d,s){
   if(!d||!s||s.prox<=d.prox)return null;
-  const lo=d.prox,hi=s.prox,N=30,w=(hi-lo)/N,v=Array(N).fill(0);
-  b.forEach(k=>{const p=(k.h+k.l+k.c)/3;if(p>=lo&&p<hi)v[Math.floor((p-lo)/w)]+=k.v});
-  const total=v.reduce((x,y)=>x+y,0);
-  if(!total)return{lo:lo+(hi-lo)*.2,hi:hi-(hi-lo)*.2,est:true};
-  let i=v.indexOf(Math.max(...v)),j=i,sum=v[i];
-  while(sum<VALUE_SHARE*total){
-    if((v[j+1]??-1)>=(v[i-1]??-1)){sum+=v[++j]}else{sum+=v[--i]}
-  }
-  return{lo:lo+i*w,hi:lo+(j+1)*w};
+  const edge=(s.prox-d.prox)*(1-VALUE_SHARE)/2;
+  return{lo:d.prox+edge,hi:s.prox-edge};
 }
 
 const name=z=>z?f(Math.min(z.prox,z.dist))+' to '+f(Math.max(z.prox,z.dist)):'none';
 
 function history(b){
   const log=[];let last;
-  for(let n=Math.max(40,b.length-150);n<=b.length;n++){
+  for(let n=Math.max(200,b.length-150);n<=b.length;n++){
     const z=zonesAt(b.slice(0,n)),k=b[n-1];
     if(last)for(const[t,label]of[['d','Demand'],['s','Supply']]){
       const o=last[t],c=z[t];
@@ -89,7 +92,7 @@ function draw(b,z,fv){
 
 let data;
 function render(){
-  const b=data.bars,z=zonesAt(b),fv=fair(b,z.d,z.s),p=z.price,{d,s}=z;
+  const b=data.bars,z=zonesAt(b),fv=fair(z.d,z.s),p=z.price,{d,s}=z;
   $('price').textContent=f(p);
   let t;
   if(d&&s&&s.prox<=d.prox)t='Zones overlap. Stand aside until one breaks.';
@@ -102,7 +105,7 @@ function render(){
   $('state').textContent=t;
   const away=x=>(Math.abs(x.prox-p)/p*100).toFixed(1)+'% away';
   const row=(n,x)=>x?`${n}: ${name(x)} (${away(x)}, tested ${x.tests} times)`:`${n}: none`;
-  $('levels').textContent=[row('Supply',s),fv?`Fair value: ${f(fv.lo)} to ${f(fv.hi)}${fv.est?' (no volume, estimated)':''}`:'Fair value: not shown',row('Demand',d)].join(' | ');
+  $('levels').textContent=[row('Supply',s),fv?`Fair value: ${f(fv.lo)} to ${f(fv.hi)}`:'Fair value: not shown',row('Demand',d)].join(' | ');
   const age=h=>(Date.now()/1000-h)/3600, w=[];
   if(age(data.updated)>3)w.push('The updater is late. These numbers may be old.');
   if(age(b[b.length-1].t)>3)w.push('No new candle: market closed or feed paused. Zones are frozen.');
@@ -114,7 +117,7 @@ function render(){
 async function load(){
   try{
     const r=await fetch('data.json?'+Date.now());if(!r.ok)throw 0;
-    const j=await r.json();if(j.bars.length<50)throw 0;
+    const j=await r.json();if(j.bars.length<300)throw 0;
     data=j;render();
   }catch(e){$('warn').textContent='Could not load new data. '+(data?'Showing the last good copy.':'Check that the update workflow has run.')}
 }
