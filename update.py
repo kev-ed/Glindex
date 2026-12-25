@@ -1,7 +1,7 @@
 import json, time, yfinance as yf
 
-etf = yf.Ticker("ACWI").history(period="2y", interval="1h", prepost=True, auto_adjust=False).dropna()
-es = yf.Ticker("ES=F").history(period="2y", interval="1h").dropna()  # trades almost 24 hours
+etf = yf.Ticker("ACWI").history(period="6mo", interval="1h", prepost=True, auto_adjust=False).dropna()
+es = yf.Ticker("ES=F").history(period="6mo", interval="1h").dropna()  # trades almost 24 hours
 daily = yf.Ticker("ACWI").history(period="1mo", auto_adjust=False)["Close"]
 
 ratio = 7.16  # fallback: index level / ETF price
@@ -47,6 +47,25 @@ for t in sorted(set(a) | set(f_)):
     h = min(h, max(o, c) * 1.015)  # trim stray wicks
     l = max(l, min(o, c) * 0.985)
     bars.append(dict(t=t, o=o, h=h, l=l, c=c))
+
+def clean(bars):
+    """Remove isolated bad prices by comparing each bar with its neighbours."""
+    out = []
+    for i, b in enumerate(bars):
+        near = sorted(x["c"] for x in bars[max(0, i - 4): i + 5])
+        mid = near[len(near) // 2]
+        if abs(b["c"] / mid - 1) > 0.025:
+            continue
+        b = dict(b)
+        if out and abs(b["o"] / mid - 1) > 0.025:
+            b["o"] = out[-1]["c"]
+        top, bottom = max(b["o"], b["c"]), min(b["o"], b["c"])
+        b["h"] = max(top, min(b["h"], top * 1.01))
+        b["l"] = min(bottom, max(b["l"], bottom * 0.99))
+        out.append(b)
+    return out
+
+bars = clean(bars)
 
 if len(bars) < 300:
     raise SystemExit("Too few candles; keeping the last published site")
